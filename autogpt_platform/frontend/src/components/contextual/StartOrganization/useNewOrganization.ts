@@ -1,6 +1,6 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useState } from "react";
-import { useForm, useWatch } from "react-hook-form";
+import { type FieldErrors, useForm, useWatch } from "react-hook-form";
 
 import { usePostV2CreateOrganization } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import type { OrgResponse } from "@/app/api/__generated__/models/orgResponse";
@@ -24,9 +24,13 @@ interface Args {
   about: string | null;
   /** It is created only together with the team plan that waits. */
   isForPlan: boolean;
+  /** Why the last try was refused, when the page around the form keeps it. */
+  errors?: FieldErrors<NewOrganizationValues>;
   /** No plan can start with it, so nothing was created. Answers whether it was
    * explained; otherwise the reason stands under the name. */
-  onPlanRefused: (name: string) => Promise<boolean>;
+  onPlanRefused: (name: string, error: unknown) => Promise<boolean>;
+  /** Says why it couldn't be created, when the page around the form does. */
+  onFailed?: (error: unknown) => void;
   onBusyChange?: (isBusy: boolean) => void;
   /** It is there, and opens next. */
   onCreated?: () => void;
@@ -35,17 +39,22 @@ interface Args {
 /** Names an organization, creates it and opens it. */
 export function useNewOrganization({
   lockedName,
-  about,
+  about: latestAbout,
   isForPlan,
+  errors,
   onPlanRefused,
+  onFailed,
   onBusyChange,
   onCreated,
 }: Args) {
   const { openOrganization } = useOrganizationNavigation();
   const create = usePostV2CreateOrganization();
   const [isCreating, setIsCreatingState] = useState(false);
+  // A text AutoGPT writes later never takes the place of what is being typed.
+  const [about] = useState(latestAbout);
   const form = useForm<NewOrganizationValues>({
     resolver: zodResolver(newOrganizationSchema),
+    errors,
     defaultValues: { name: lockedName ?? "", about: about ?? "" },
     reValidateMode: "onChange",
   });
@@ -65,10 +74,10 @@ export function useNewOrganization({
           data: {
             name: values.name,
             slug,
-            // Null leaves it to the server, which may hold a text AutoGPT
-            // wrote that this form didn't show. One that was shown and then
-            // emptied stays empty.
-            description: values.about || (about ? "" : null),
+            // Null leaves it to the server, which may hold a newer text
+            // AutoGPT wrote than the one this form started from.
+            description:
+              values.about === (about ?? "").trim() ? null : values.about,
             for_team_plan: isForPlan,
           },
         });
@@ -91,10 +100,12 @@ export function useNewOrganization({
       await openOrganization(org.id);
     } catch (error) {
       const isExplained =
-        isForPlan && isPlanRefusal(error) && (await onPlanRefused(values.name));
-      if (!isExplained) {
-        form.setError("name", { message: creationError(error) });
-      }
+        isForPlan &&
+        isPlanRefusal(error) &&
+        (await onPlanRefused(values.name, error));
+      if (isExplained) return;
+      if (onFailed) onFailed(error);
+      else form.setError("name", { message: creationError(error) });
     } finally {
       setIsCreating(false);
     }

@@ -1,5 +1,6 @@
 import { postV1CompleteOnboardingStep } from "@/app/api/__generated__/endpoints/onboarding/onboarding";
 import { useWaitingTeamPlan } from "@/app/(platform)/PaywallGate/useWaitingTeamPlan";
+import { useIsAnsweringInvitation } from "@/components/contextual/InvitationSheet/useIsAnsweringInvitation";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import * as Sentry from "@sentry/nextjs";
 import { trackAdsConversion } from "@/services/analytics/google-ads";
@@ -25,9 +26,8 @@ export function useOnboardingPage() {
   const goToStep = useOnboardingWizardStore((s) => s.goToStep);
 
   const {
-    teamPlanWaiting,
-    teamPlanOrganizationName,
-    teamPlanAbout,
+    teamPlan,
+    decideCoverAgain,
     steps,
     preparingStep,
     totalSteps,
@@ -96,8 +96,11 @@ export function useOnboardingPage() {
     };
   }, [user?.id]);
 
+  // Writing the step takes everything else out of the address, an invitation
+  // that is open too, so it waits for that to close.
+  const isAnswering = useIsAnsweringInvitation();
   useEffect(() => {
-    if (!progress.isReady) return;
+    if (!progress.isReady || isAnswering) return;
     if (currentStep !== storedStep) goToStep(currentStep);
     if (searchParams.get("trial") === "cancelled") {
       trackTrialCheckoutAbandoned("onboarding");
@@ -108,6 +111,7 @@ export function useOnboardingPage() {
     }
   }, [
     progress.isReady,
+    isAnswering,
     currentStep,
     storedStep,
     goToStep,
@@ -176,13 +180,8 @@ export function useOnboardingPage() {
     progressError: progress.error,
     progressConflict: progress.conflict,
     retryProgress: progress.retry,
-    teamPlanWaiting: teamPlanWaiting || laterTeamPlan !== null,
-    teamPlanOrganizationName: teamPlanWaiting
-      ? teamPlanOrganizationName
-      : (laterTeamPlan?.organizationName ?? null),
-    teamPlanAbout: teamPlanWaiting
-      ? teamPlanAbout
-      : (laterTeamPlan?.about ?? null),
+    teamPlan: teamPlan ?? laterTeamPlan,
+    decideCoverAgain,
     completionError:
       profile.error ??
       (completionError?.userID === user?.id ? completionError?.message : null),

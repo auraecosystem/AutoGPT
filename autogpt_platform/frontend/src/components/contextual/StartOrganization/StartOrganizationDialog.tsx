@@ -38,9 +38,8 @@ export function StartOrganizationDialog({ open, onOpenChange }: Props) {
       <Dialog.Content>
         {isForm ? (
           <NewOrganizationForm
-            // A plan with another name or text is another form; what was typed
-            // for the last one isn't kept.
-            key={JSON.stringify([plan?.name, plan?.about])}
+            // A plan for another name is another form.
+            key={plan?.name}
             plan={view === "ready" ? plan : null}
             isLoadingPlan={dialog.isLoadingPlan}
             invitations={invitations}

@@ -1,5 +1,7 @@
+import { getGetV2ListPendingInvitationsForCurrentUserMockHandler } from "@/app/api/__generated__/endpoints/invitations/invitations.msw";
 import { getGetV2GetPersonalOrganizationContextResponseMock } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import { getGetPlatformConfigMockHandler } from "@/app/api/__generated__/endpoints/platform-config/platform-config.msw";
+import { INVITATION_PARAM } from "@/components/contextual/InvitationSheet/helpers";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import {
@@ -8,11 +10,20 @@ import {
   render,
   screen,
   waitFor,
-  within,
 } from "@/tests/integrations/test-utils";
 import { http, HttpResponse } from "msw";
+import { useQueryState } from "nuqs";
+import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 // Someone a company's plan covers, with no plan of their own, opens their
 // personal organization: "Choose your plan" says the company's plan covers
@@ -30,9 +41,10 @@ const { router } = vi.hoisted(() => ({
     refresh: vi.fn(),
   },
 }));
+const page = vi.hoisted(() => ({ path: "/copilot" }));
 vi.mock("next/navigation", () => ({
   useRouter: () => router,
-  usePathname: () => "/copilot",
+  usePathname: () => page.path,
   useSearchParams: () => new URLSearchParams(),
   useParams: () => ({}),
 }));
@@ -47,6 +59,7 @@ vi.mock("@/services/environment", async (importOriginal) => {
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => ({
     isLoggedIn: true,
+    user: { id: "user-pat", email: "pat@acme.test", user_metadata: {} },
     validateSession: vi.fn().mockResolvedValue(true),
   }),
 }));
@@ -75,13 +88,14 @@ function MockDialog({
   children,
   controlled,
 }: {
-  title: string;
+  title: ReactNode;
   children: ReactNode;
   controlled?: { isOpen: boolean };
 }) {
   if (controlled && !controlled.isOpen) return null;
   return (
-    <div role="dialog" aria-label={title}>
+    <div role="dialog" aria-labelledby="title">
+      <h2 id="title">{title}</h2>
       {children}
     </div>
   );
@@ -98,6 +112,7 @@ vi.mock("@/components/molecules/Dialog/Dialog", () => ({
 import { PaywallGate } from "../PaywallGate";
 import { TEAM_PLAN_REFRESH_MS } from "../useWaitingTeamPlan";
 
+const TEAM_PLAN = "Your team plan is ready";
 const PERSONAL_ORG = {
   id: "personal-org",
   name: "Pat's Org",
@@ -161,7 +176,7 @@ describe("Choose your plan, in the personal organization of someone a company's 
     });
     expect(
       await screen.findByText(
-        "Acme Inc's plan covers your work there. Your personal organization needs a plan of its own.",
+        "Acme Inc's plan covers your work there. Your personal account needs a plan of its own.",
       ),
     ).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Open Acme Inc" }));
@@ -197,7 +212,7 @@ describe("Choose your plan, in the personal organization of someone a company's 
 
     expect(
       await screen.findByText(
-        "Acme Inc's plan covers your work there. Your personal organization needs a plan of its own.",
+        "Acme Inc's plan covers your work there. Your personal account needs a plan of its own.",
       ),
     ).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Open Acme Inc" }));
@@ -206,34 +221,27 @@ describe("Choose your plan, in the personal organization of someone a company's 
     expect(useOrgTeamStore.getState().activeOrgID).toBe(COMPANY_ORG.id);
   });
 
-  it("opens the organization form, under the plan's name, for a buyer whose team plan waits", async () => {
+  it("shows the plan and its organization's form, under the name it was set up for, to a buyer whose team plan waits", async () => {
     covering(null, true);
     render(<PaywallGate>protected</PaywallGate>);
 
     expect(
-      await screen.findByRole("dialog", { name: "Your team plan is ready" }),
+      await screen.findByRole("dialog", { name: TEAM_PLAN }),
     ).toBeDefined();
-    const notice = screen.getByText(
-      "Create your organization to start using it.",
-    );
+    expect(
+      screen.getAllByText("Set up by AutoGPT for pat@acme.test"),
+    ).not.toHaveLength(0);
     // Nothing to buy beside it.
     expect(screen.queryByText("Choose your plan")).toBeNull();
     expect(screen.queryByRole("button", { name: "Start Pro" })).toBeNull();
+    expect(screen.getByText("Acme")).toBeDefined();
     expect(
-      screen.queryByRole("dialog", { name: "Create organization" }),
-    ).toBeNull();
-    fireEvent.click(
-      within(notice.parentElement!).getByRole("button", {
-        name: "Create organization",
-      }),
-    );
-    const dialog = within(
-      await screen.findByRole("dialog", { name: "Create organization" }),
-    );
-    const name = dialog.getByLabelText("Name");
-    expect(name).toHaveProperty("value", "Acme");
-    expect(name).toHaveProperty("readOnly", true);
-    expect(dialog.getByLabelText("URL slug")).toHaveProperty("value", "acme");
+      screen.getByText("AutoGPT set this name. You can rename it afterwards."),
+    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "Create Acme" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Log out" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "See personal plans" }));
+    expect(router.replace).toHaveBeenCalledWith("/settings/billing");
   });
 
   it("creates the organization of a plan whose name has no Latin letters", async () => {
@@ -255,17 +263,8 @@ describe("Choose your plan, in the personal organization of someone a company's 
       }),
     );
     render(<PaywallGate>protected</PaywallGate>);
-    const notice = await screen.findByText(/Create your organization to start/);
     fireEvent.click(
-      within(notice.parentElement!).getByRole("button", {
-        name: "Create organization",
-      }),
-    );
-    const dialog = within(
-      await screen.findByRole("dialog", { name: "Create organization" }),
-    );
-    fireEvent.click(
-      dialog.getByRole("button", { name: "Create organization" }),
+      await screen.findByRole("button", { name: "Create 東京商事" }),
     );
 
     await waitFor(() =>
@@ -283,19 +282,15 @@ describe("Choose your plan, in the personal organization of someone a company's 
     try {
       covering(null, true, "Acme");
       render(<PaywallGate>protected</PaywallGate>);
-      const notice = await screen.findByText(
-        /Create your organization to start/,
-      );
-      fireEvent.click(
-        within(notice.parentElement!).getByRole("button", {
-          name: "Create organization",
-        }),
-      );
-      expect(await screen.findByDisplayValue("Acme")).toBeDefined();
+      expect(
+        await screen.findByRole("button", { name: "Create Acme" }),
+      ).toBeDefined();
 
       covering(null, true, "Globex");
       await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
-      expect(await screen.findByDisplayValue("Globex")).toBeDefined();
+      expect(
+        await screen.findByRole("button", { name: "Create Globex" }),
+      ).toBeDefined();
 
       let failed = 0;
       for (const answer of [
@@ -321,7 +316,9 @@ describe("Choose your plan, in the personal organization of someone a company's 
         await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
         await waitFor(() => expect(failed).toBeGreaterThan(before));
         await vi.advanceTimersByTimeAsync(1_000);
-        expect(screen.getByDisplayValue("Globex")).toBeDefined();
+        expect(
+          screen.getByRole("button", { name: "Create Globex" }),
+        ).toBeDefined();
       }
 
       covering(null);
@@ -335,6 +332,213 @@ describe("Choose your plan, in the personal organization of someone a company's 
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe("with an invitation waiting", () => {
+    beforeEach(() => {
+      vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+      server.use(
+        getGetV2ListPendingInvitationsForCurrentUserMockHandler([
+          {
+            id: "inv-northwind",
+            org_id: "org-northwind",
+            org_name: "Northwind",
+            org_slug: "northwind",
+            is_admin: false,
+            is_billing_manager: false,
+            expires_at: new Date("2026-12-29T17:00:00Z"),
+            created_at: new Date("2026-12-21T12:00:00Z"),
+          },
+        ]),
+      );
+    });
+    afterEach(() => {
+      page.path = "/copilot";
+      vi.unstubAllEnvs();
+    });
+
+    it.each([
+      [true, TEAM_PLAN, "Or start your own"],
+      [false, "Choose your plan", "Northwind pays for the work you do there."],
+    ])(
+      "offers it when a team plan waits: %s, and opens it over Home",
+      async (hasTeamPlan, name, words) => {
+        covering(null, hasTeamPlan);
+        render(<PaywallGate>protected</PaywallGate>);
+
+        expect(await screen.findByText(words)).toBeDefined();
+        expect(screen.getByRole("dialog", { name })).toBeDefined();
+        fireEvent.click(
+          screen.getByRole("button", {
+            name: "View the invitation to Northwind",
+          }),
+        );
+        expect(router.push).toHaveBeenCalledWith(
+          "/home?invitation=inv-northwind",
+        );
+      },
+    );
+
+    /** Sends Acme, whose answer waits until `finish`. */
+    async function startCreating(status: number, detail: string) {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+      let finish = () => {};
+      const creating = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      onTestFinished(() => finish());
+      covering(null, true, "Acme");
+      server.use(
+        http.post("*/api/orgs", async () => {
+          await creating;
+          return HttpResponse.json({ detail }, { status });
+        }),
+      );
+      render(<PaywallGate>protected</PaywallGate>);
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Create Acme" }),
+      );
+      const view = await screen.findByRole("button", {
+        name: "View the invitation to Northwind",
+      });
+      await waitFor(() => expect(view.hasAttribute("disabled")).toBe(true));
+      return { finish, view };
+    }
+
+    it("offers no invitation when the plan goes while it is being created", async () => {
+      const { finish } = await startCreating(500, "Down");
+      covering(null);
+      await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+      await screen.findByRole("dialog", { name: "Choose your plan" });
+      const view = screen.getByRole("button", {
+        name: "View the invitation to Northwind",
+      });
+      expect(view.hasAttribute("disabled")).toBe(true);
+
+      finish();
+      await waitFor(() => expect(view.hasAttribute("disabled")).toBe(false));
+    });
+
+    it("says why beside the plan that is there by then, when that can't be read again", async () => {
+      const { finish } = await startCreating(409, "Your team plan changed.");
+      covering(null, true, "Globex");
+      await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS + 1_000);
+      covering(null, null);
+      finish();
+
+      expect(
+        await screen.findByRole("button", { name: "Create Globex" }),
+      ).toBeDefined();
+      expect(await screen.findByText(/Your team plan changed\./)).toBeDefined();
+    });
+
+    it("keeps to the organization that is being created", async () => {
+      const { finish, view } = await startCreating(500, "Down");
+
+      covering(null, true, "Globex");
+      await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS + 1_000);
+      const create = screen.getByRole("button", { name: "Create Acme" });
+      expect(create.hasAttribute("disabled")).toBe(true);
+      expect(view.hasAttribute("disabled")).toBe(true);
+
+      finish();
+      await waitFor(() => expect(view.hasAttribute("disabled")).toBe(false));
+      // What was read meanwhile shows now, and why nothing was created.
+      const again = await screen.findByRole("button", {
+        name: "Create Globex",
+      });
+      expect(screen.getByText(/^We couldn't create it\./)).toBeDefined();
+
+      // A name AutoGPT set leaves nothing to type: sending again clears it.
+      let isSent = false;
+      let finishAgain = () => {};
+      const creatingAgain = new Promise<void>((resolve) => {
+        finishAgain = resolve;
+      });
+      onTestFinished(() => finishAgain());
+      server.use(
+        http.post("*/api/orgs", async () => {
+          isSent = true;
+          await creatingAgain;
+          return HttpResponse.json({ detail: "Down" }, { status: 500 });
+        }),
+      );
+      fireEvent.click(again);
+      await waitFor(() => expect(isSent).toBe(true));
+      expect(screen.queryByText(/^We couldn't create it\./)).toBeNull();
+    });
+
+    it("follows the plan on a page that shows no invitation, though the address names one", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      onTestFinished(() => void vi.useRealTimers());
+      page.path = "/library";
+      covering(null, true, "Acme");
+      render(
+        <NuqsTestingAdapter searchParams="?invitation=inv-northwind">
+          <PaywallGate>protected</PaywallGate>
+        </NuqsTestingAdapter>,
+      );
+      await screen.findByRole("button", { name: "Create Acme" });
+
+      covering(null, true, "Globex");
+      await vi.advanceTimersByTimeAsync(TEAM_PLAN_REFRESH_MS);
+      expect(
+        await screen.findByRole("button", { name: "Create Globex" }),
+      ).toBeDefined();
+    });
+
+    it("stays when the address names an invitation that doesn't wait", async () => {
+      page.path = "/home";
+      covering(null);
+      render(
+        <NuqsTestingAdapter searchParams="?invitation=inv-of-last-year">
+          <PaywallGate>protected</PaywallGate>
+        </NuqsTestingAdapter>,
+      );
+      expect(
+        await screen.findByRole("dialog", { name: "Choose your plan" }),
+      ).toBeDefined();
+    });
+
+    function AddressBar() {
+      const [, setParam] = useQueryState(INVITATION_PARAM);
+      return (
+        <>
+          <button onClick={() => void setParam("inv-northwind")}>Open</button>
+          <button onClick={() => void setParam(null)}>Close</button>
+        </>
+      );
+    }
+
+    it.each([
+      ["/home", 0],
+      ["/library", 1],
+    ])(
+      "with an invitation open on %s, shows %i paywalls, and one again after it",
+      async (path, count) => {
+        page.path = path;
+        covering(null);
+        const onUrlUpdate = vi.fn();
+        render(
+          <NuqsTestingAdapter hasMemory onUrlUpdate={onUrlUpdate}>
+            <PaywallGate>
+              <AddressBar />
+            </PaywallGate>
+          </NuqsTestingAdapter>,
+        );
+        const paywall = { name: "Choose your plan" };
+        expect(await screen.findByRole("dialog", paywall)).toBeDefined();
+
+        fireEvent.click(screen.getByRole("button", { name: "Open" }));
+        await waitFor(() => expect(onUrlUpdate).toHaveBeenCalled());
+        await waitFor(() =>
+          expect(screen.queryAllByRole("dialog", paywall)).toHaveLength(count),
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Close" }));
+        expect(await screen.findByRole("dialog", paywall)).toBeDefined();
+      },
+    );
   });
 
   it("says nothing of a company to someone no company's plan covers", async () => {

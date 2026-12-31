@@ -6,8 +6,8 @@ import { getInvitationHref } from "@/components/contextual/InvitationSheet/helpe
 import { usePlatformPayment } from "@/hooks/usePlatformPayment";
 import { useWaitingInvitations } from "@/services/org-team/useWaitingInvitations";
 
-import { needsPlan } from "./helpers";
-import { useWaitingPlan, type WaitingPlan } from "./useWaitingPlan";
+import { needsPlan, planKey, type WaitingPlan } from "./helpers";
+import { useWaitingPlan } from "./useWaitingPlan";
 
 type Refusal = { kind: "no-plan"; name: string } | { kind: "changed" };
 type View = "ready" | "plain" | "ask" | "changed" | "unknown";
@@ -79,7 +79,7 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
   async function handlePlanRefused(name: string) {
     const { data, isError } = await refetch();
     if (isError || !data?.isKnown) return false;
-    if (data.plan && isSamePlan(data.plan, plan)) return false;
+    if (data.plan && planKey(data.plan) === planKey(plan)) return false;
     setRefusal(data.plan ? { kind: "changed" } : { kind: "no-plan", name });
     return true;
   }
@@ -120,8 +120,4 @@ export function useStartOrganizationDialog({ open, onOpenChange }: Args) {
     handleClose,
     handleViewInvitation,
   };
-}
-
-function isSamePlan(now: WaitingPlan, before: WaitingPlan | null) {
-  return JSON.stringify(now) === JSON.stringify(before);
 }

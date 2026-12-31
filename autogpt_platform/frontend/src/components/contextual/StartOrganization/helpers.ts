@@ -1,5 +1,7 @@
+import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
 
+import type { DefaultOrgResponse } from "@/app/api/__generated__/models/defaultOrgResponse";
 import type { WaitingPlanTerms } from "@/app/api/__generated__/models/waitingPlanTerms";
 import { companyAboutSchema } from "@/components/contextual/CompanyAboutField/helpers";
 import { slugify } from "@/components/contextual/CreateOrgDialog/schema";
@@ -51,8 +53,40 @@ export const newOrganizationSchema = z.object({
 
 export type NewOrganizationValues = z.infer<typeof newOrganizationSchema>;
 
+/** The team plan that starts with the organization its buyer creates. */
+export interface WaitingPlan {
+  /** The name the organization has to have, when the plan was set up for one. */
+  name: string | null;
+  /** What AutoGPT wrote about the company. */
+  about: string | null;
+  /** What it gives; null when that couldn't be read. */
+  terms: WaitingPlanTerms | null;
+}
+
+export function toWaitingPlan(context: DefaultOrgResponse): WaitingPlan {
+  return {
+    name: context.team_plan_organization_name ?? null,
+    about: context.team_plan_about ?? null,
+    terms: context.team_plan_terms ?? null,
+  };
+}
+
+/** Tells one plan from another: they have no id here. A new text about the
+ * company leaves it the same plan. */
+export function planKey(plan: WaitingPlan | null) {
+  if (!plan) return null;
+  const { name, terms } = plan;
+  return JSON.stringify([
+    name,
+    terms?.tier,
+    terms?.seats,
+    terms?.ends_at,
+    terms?.credits,
+  ]);
+}
+
 /** What the plan gives, a row for each fact there is. */
-export function planFacts(terms: WaitingPlanTerms) {
+export function planFacts(terms: WaitingPlanTerms, hasCredits: boolean) {
   const facts = [
     { name: "Plan", value: `${PLAN_LABEL[terms.tier] ?? "Team"} plan` },
     { name: "Seats", value: `${terms.seats}, one is yours` },
@@ -60,7 +94,21 @@ export function planFacts(terms: WaitingPlanTerms) {
   if (terms.ends_at) {
     facts.push({ name: "Last day", value: formatPlanDay(terms.ends_at) });
   }
+  if (hasCredits && terms.credits > 0) {
+    facts.push({
+      name: "Credits",
+      value: `${formatCredits(terms.credits)}, included`,
+    });
+  }
   return facts;
+}
+
+// 100 credits are a dollar.
+function formatCredits(credits: number) {
+  return (credits / 100).toLocaleString("en-US", {
+    style: "currency",
+    currency: "USD",
+  });
 }
 
 const LONGEST_NAME_ON_A_BUTTON = 24;
@@ -85,7 +133,8 @@ export function* slugsFor(name: string) {
   for (let n = 2; base === slug && n <= NUMBERED_TRIES; n++) {
     yield withEnding(base, String(n));
   }
-  yield withEnding(base, crypto.randomUUID().slice(0, 8));
+  // uuidv4({}) rather than crypto.randomUUID, which is missing on plain HTTP.
+  yield withEnding(base, uuidv4({}).slice(0, 8));
 }
 
 const LONGEST_SLUG = 50;
@@ -125,8 +174,6 @@ export function creationError(error: unknown) {
     ? `We couldn't create it. ${error.message}`
     : COULD_NOT_CREATE;
 }
-
-export const SALES_ADDRESS = RENEW_PLAN_URL.replace("mailto:", "");
 
 interface PlanAsk {
   company: string;
