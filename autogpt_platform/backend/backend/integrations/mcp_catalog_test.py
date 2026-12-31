@@ -579,6 +579,54 @@ def test_services_without_open_client_registration_take_a_pasted_token(name):
     assert entry.mcp_server.oauth_scopes is None
 
 
+@pytest.mark.parametrize(
+    "name, url, method",
+    [
+        ("mcp_7shifts", "https://developers.7shifts.com/mcp", "bearer"),
+        ("mcp_cisco_meraki", "https://mcp.meraki.com/mcp", "bearer"),
+        ("mcp_efax", "https://mcp.efax.com/mcp", "bearer"),
+        ("mcp_highergov", "https://www.highergov.com/mcp", "bearer"),
+        # Limble's other documented form is two headers of its own. Basic, with the
+        # Client ID and Secret as the pair, is the one this client can send.
+        ("mcp_limble", "https://mcp.limblecmms.com/mcp", "basic"),
+        ("mcp_stax", "https://docs.staxpayments.com/mcp", "bearer"),
+    ],
+)
+def test_services_that_take_a_key_ask_for_it_at_their_hosted_url(name, url, method):
+    entry = get_mcp_catalog_entry_for_url(url)
+    assert entry is not None and entry.name == name
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.auth_methods == [method]
+
+
+@pytest.mark.parametrize(
+    "name, path, method",
+    [
+        ("mcp_odoo", "/mcp", "bearer"),
+        ("mcp_wordpress", "/wp-json/mcp/mcp-adapter-default-server", "basic"),
+    ],
+)
+def test_services_on_the_customers_own_address_say_what_to_enter(name, path, method):
+    entry = next(e for e in get_mcp_catalog() if e.name == name)
+    assert entry.mcp_server.connection_mode == "custom"
+    assert entry.mcp_server.server_url is None
+    assert entry.mcp_server.auth_methods == [method]
+    assert f"address followed by {path}" in entry.mcp_server.setup_instructions
+
+
+@pytest.mark.parametrize("name", ["mcp_limble", "mcp_wordpress"])
+def test_a_basic_key_is_described_as_the_encoded_pair(name):
+    # A pasted "user:password" pair is refused, so the setup text has to say so.
+    entry = next(e for e in get_mcp_catalog() if e.name == name)
+    assert "paste the base64 of" in entry.mcp_server.setup_instructions.lower()
+
+
+def test_ergo_next_quotes_without_an_account():
+    entry = get_mcp_catalog_entry_for_url("https://quote-mcp.nextinsurance.com/mcp")
+    assert entry is not None and entry.name == "mcp_ergo_next"
+    assert entry.mcp_server.auth_methods == ["none"]
+
+
 def test_slack_signs_in_through_the_platforms_registered_slack_app():
     entry = get_mcp_catalog_entry_for_url("https://mcp.slack.com/mcp")
     assert entry is not None and entry.name == "mcp_slack"
@@ -1265,21 +1313,26 @@ def test_high_stakes_effect_maps_name_exactly_the_published_tools(name, publishe
 
 
 SMALL_BUSINESS_SERVERS = [
+    "mcp_7shifts",
     "mcp_activecampaign",
     "mcp_albi",
     "mcp_billy",
     "mcp_buffer",
     "mcp_cal_com",
+    "mcp_cisco_meraki",
     "mcp_databox",
     "mcp_deel",
     "mcp_dial",
     "mcp_drata",
+    "mcp_efax",
+    "mcp_ergo_next",
     "mcp_evernote",
     "mcp_fieldcamp",
     "mcp_found",
     "mcp_givebutter",
     "mcp_godaddy",
     "mcp_harvest",
+    "mcp_highergov",
     "mcp_highlevel",
     "mcp_hospitable",
     "mcp_ignition",
@@ -1289,6 +1342,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_kit",
     "mcp_lawnpro",
     "mcp_lili",
+    "mcp_limble",
     "mcp_lofty",
     "mcp_loop_returns",
     "mcp_mailchimp",
@@ -1309,6 +1363,7 @@ SMALL_BUSINESS_SERVERS = [
     "mcp_smartsheet",
     "mcp_spectora",
     "mcp_stack",
+    "mcp_stax",
     "mcp_syncro",
     "mcp_tax1099",
     "mcp_tiktok_ads",
@@ -1364,6 +1419,7 @@ READ_WORDS = {
 # record or an earlier version, change records in bulk without notifying anyone,
 # or report feedback to the vendor.
 RISKY_SOUNDING_SAFE_TOOLS = {
+    ("mcp_7shifts", "send-feedback"),
     ("mcp_activecampaign", "add_form_blocked_email_domains"),
     ("mcp_activecampaign", "bulk_import_status_list"),
     ("mcp_activecampaign", "create_form_optin_email"),
@@ -1390,6 +1446,7 @@ RISKY_SOUNDING_SAFE_TOOLS = {
     ("mcp_kit", "bulk_create_tags"),
     ("mcp_kit", "bulk_update_subscriber_custom_field_values"),
     ("mcp_slack", "slack_send_message_draft"),
+    ("mcp_stax", "Terminal-void-or-refund-routing"),
 }
 
 
