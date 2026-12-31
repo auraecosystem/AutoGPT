@@ -29056,7 +29056,7 @@
           },
           "folder_id": {
             "anyOf": [
-              { "type": "string", "maxLength": 100 },
+              { "type": "string", "maxLength": 100, "minLength": 1 },
               { "type": "null" }
             ],
             "title": "Folder Id"
@@ -35804,7 +35804,7 @@
         "properties": {
           "target_parent_id": {
             "anyOf": [
-              { "type": "string", "maxLength": 100 },
+              { "type": "string", "maxLength": 100, "minLength": 1 },
               { "type": "null" }
             ],
             "title": "Target Parent Id"
