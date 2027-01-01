@@ -3,6 +3,7 @@ import {
   getGetV2ListWorkspaceMembersMockHandler,
 } from "@/app/api/__generated__/endpoints/orgs/orgs.msw";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { TeamExpertLimitsUsed } from "@/app/api/__generated__/models/teamExpertLimitsUsed";
 import type { TeamExpertPermissions } from "@/app/api/__generated__/models/teamExpertPermissions";
 import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
@@ -11,6 +12,7 @@ import { leaveCompany, openCompany } from "@/tests/integrations/company";
 import { tabTitle } from "@/tests/integrations/tab-title";
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -120,7 +122,22 @@ const MANAGER: TeamExpertPermissions = {
 
 let expert: TeamExpert;
 let permissions: TeamExpertPermissions;
+let limitsUsed: TeamExpertLimitsUsed | null;
 let status: number;
+
+/** What was used in the week, the day and the last 5 hours, in credits. */
+function usedOf(
+  weekly: number | null,
+  daily: number | null = 0,
+  fiveHour: number | null = 0,
+): TeamExpertLimitsUsed {
+  const from_zero_at = new Date("2026-12-28T00:00:00Z");
+  return {
+    weekly: { used: weekly, from_zero_at },
+    daily: { used: daily, from_zero_at },
+    five_hour: { used: fiveHour, from_zero_at },
+  };
+}
 
 function member(id: string, name: string, isAdmin: boolean) {
   return {
@@ -168,6 +185,7 @@ beforeEach(() => {
   replace.mockClear();
   expert = MARIA;
   permissions = MANAGER;
+  limitsUsed = null;
   status = 200;
   server.use(
     getGetV2ListOrganizationMembersMockHandler([
@@ -183,7 +201,7 @@ beforeEach(() => {
     ]),
     http.get(EXPERT_URL, () =>
       status === 200
-        ? HttpResponse.json({ expert, permissions })
+        ? HttpResponse.json({ expert, permissions, limits_used: limitsUsed })
         : HttpResponse.json({ detail: "Expert not found" }, { status }),
     ),
     http.get(`${EXPERT_URL}/routines`, () =>
@@ -401,6 +419,197 @@ describe("A team's expert's page", () => {
       ),
     ).toBeDefined();
   });
+
+  it("shows how much of each limit is used", async () => {
+    limitsUsed = usedOf(640, 500, 120);
+    search.value = "?tab=limits";
+    renderPage();
+    const limits = await screen.findByRole("region", { name: "Limits" });
+    expect(
+      within(limits)
+        .getAllByRole("definition")
+        .map((value) => value.textContent),
+    ).toEqual([
+      "$6.40 of $20.00",
+      "$5.00 of $5.00 · Reached",
+      // One that isn't set has nothing to fill, whatever was spent.
+      "No limit",
+      "Past $10.50 in a week",
+    ]);
+    expect(
+      within(limits)
+        .getAllByRole("progressbar")
+        .map((bar) => [
+          bar.getAttribute("aria-label"),
+          bar.getAttribute("aria-valuetext"),
+        ]),
+    ).toEqual([
+      ["Weekly budget", "$6.40 of $20 spent this week"],
+      ["Daily limit", "$5 of $5 spent today"],
+    ]);
+
+    const card = screen.getByRole("region", { name: "Maria budget" });
+    expect(within(card).getByText("$6.40 / $20")).toBeDefined();
+    expect(within(card).getByRole("progressbar")).toBeDefined();
+  });
+
+  describe("when a limit that is reached counts from zero again", () => {
+    /** The daily and the 5-hour limit, both reached, on a reader's clock. */
+    async function readLimits({
+      now,
+      zone,
+      day,
+      fiveHour,
+      isReached = true,
+    }: {
+      now: string;
+      zone: string;
+      day: string;
+      fiveHour: string;
+      isReached?: boolean;
+    }) {
+      vi.useFakeTimers({ toFake: ["Date"], now: new Date(now) });
+      vi.stubEnv("TZ", zone);
+      onTestFinished(() => {
+        vi.useRealTimers();
+        vi.stubEnv("TZ", "UTC");
+      });
+      if (MARIA.budgets) {
+        expert = { ...MARIA, budgets: { ...MARIA.budgets, five_hour: 300 } };
+      }
+      limitsUsed = {
+        // Used up as well: that one starts again when somebody resumes.
+        weekly: { used: 2000, from_zero_at: new Date("2027-01-04T00:00:00Z") },
+        daily: { used: isReached ? 500 : 499, from_zero_at: new Date(day) },
+        five_hour: {
+          used: isReached ? 310 : 0,
+          from_zero_at: new Date(fiveHour),
+        },
+      };
+      search.value = "?tab=limits";
+      renderPage();
+      const limits = await screen.findByRole("region", { name: "Limits" });
+      return within(limits)
+        .getAllByRole("definition")
+        .slice(0, 3)
+        .map((value) => value.textContent?.replace(/\s/g, " "));
+    }
+
+    it.each([
+      {
+        what: "tomorrow at midnight, and today",
+        now: "2026-12-29T14:00:00Z",
+        zone: "UTC",
+        day: "2026-12-30T00:00:00Z",
+        fiveHour: "2026-12-29T18:00:00Z",
+        says: ["tomorrow at 12:00 AM", "at 6:00 PM"],
+      },
+      {
+        what: "for a reader east of it",
+        now: "2026-12-29T14:00:00Z",
+        zone: "Europe/Berlin",
+        day: "2026-12-30T00:00:00Z",
+        fiveHour: "2026-12-29T18:00:00Z",
+        says: ["tomorrow at 1:00 AM", "at 7:00 PM"],
+      },
+      {
+        what: "for a reader west of it, for whom it is still today",
+        now: "2026-12-29T14:00:00Z",
+        zone: "America/Los_Angeles",
+        day: "2026-12-30T00:00:00Z",
+        fiveHour: "2026-12-29T18:00:00Z",
+        says: ["at 4:00 PM", "at 10:00 AM"],
+      },
+      {
+        what: "over New Year's Eve",
+        now: "2026-12-31T21:30:00Z",
+        zone: "UTC",
+        day: "2027-01-01T00:00:00Z",
+        fiveHour: "2027-01-01T02:00:00Z",
+        says: ["tomorrow at 12:00 AM", "tomorrow at 2:00 AM"],
+      },
+    ])("says so $what", async ({ says, ...at }) => {
+      expect(await readLimits(at)).toEqual([
+        "$20.00 of $20.00 · Reached",
+        `$5.00 of $5.00 · ReachedCounts from zero again ${says[0]}.`,
+        `$3.10 of $3.00 · ReachedCounts from zero again ${says[1]}.`,
+      ]);
+    });
+
+    it("says nothing once that has passed, nor while there is room", async () => {
+      const at = {
+        now: "2026-12-29T18:00:01Z",
+        zone: "UTC",
+        day: "2026-12-29T00:00:00Z",
+        fiveHour: "2026-12-29T18:00:00Z",
+      };
+      expect(await readLimits(at)).toEqual([
+        "$20.00 of $20.00 · Reached",
+        "$5.00 of $5.00 · Reached",
+        "$3.10 of $3.00 · Reached",
+      ]);
+      cleanup();
+      expect(
+        await readLimits({
+          ...at,
+          day: "2026-12-30T00:00:00Z",
+          fiveHour: "2026-12-29T20:00:00Z",
+          isReached: false,
+        }),
+      ).toEqual([
+        "$20.00 of $20.00 · Reached",
+        "$4.99 of $5.00",
+        "$0.00 of $3.00",
+      ]);
+    });
+  });
+
+  it("shows a limit alone while what is used can't be read", async () => {
+    limitsUsed = usedOf(null, 120, null);
+    search.value = "?tab=limits";
+    renderPage();
+    const limits = await screen.findByRole("region", { name: "Limits" });
+    expect(
+      within(limits)
+        .getAllByRole("definition")
+        .map((value) => value.textContent),
+    ).toEqual([
+      "$20.00 a week",
+      "$1.20 of $5.00",
+      "No limit",
+      "Past $10.50 in a week",
+    ]);
+    const card = screen.getByRole("region", { name: "Maria budget" });
+    expect(within(card).getByText("$20 a week")).toBeDefined();
+    expect(within(card).queryByRole("progressbar")).toBeNull();
+  });
+
+  it.each([
+    ["some of it", 640, 2000, "$6.40Of a weekly budget of $20.00"],
+    ["nothing yet", 0, 2000, "$0.00Of a weekly budget of $20.00"],
+    ["all of it", 2000, 2000, "$20.00The whole weekly budget"],
+    ["more than it", 2130, 2000, "$21.30The whole weekly budget"],
+    ["some, without a budget", 640, null, "$6.40No weekly budget"],
+    ["what can't be read", null, 2000, "—Couldn't load"],
+  ])(
+    "says on the Overview what was spent this week: %s",
+    async (_, used, weekly, words) => {
+      if (MARIA.budgets) {
+        expert = { ...MARIA, budgets: { ...MARIA.budgets, weekly } };
+      }
+      limitsUsed = usedOf(used);
+      renderPage();
+      const tile = await screen.findByRole("button", {
+        name: /^Spent this week/,
+      });
+      expect(tile.textContent).toBe(`Spent this week${words}`);
+
+      await userEvent.click(tile);
+      expect(
+        await screen.findByRole("region", { name: "Limits" }),
+      ).toBeDefined();
+    },
+  );
 
   it("doesn't take limits it wasn't sent for none", async () => {
     expert = { ...MARIA, budgets: null };

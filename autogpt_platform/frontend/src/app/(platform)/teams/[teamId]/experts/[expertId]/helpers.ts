@@ -1,6 +1,9 @@
 import type { OrgMemberResponse } from "@/app/api/__generated__/models/orgMemberResponse";
 import type { TeamExpert } from "@/app/api/__generated__/models/teamExpert";
+import type { TeamExpertLimitsUsed } from "@/app/api/__generated__/models/teamExpertLimitsUsed";
 import type { TeamResponse } from "@/app/api/__generated__/models/teamResponse";
+import type { UsedOfALimit } from "@/app/api/__generated__/models/usedOfALimit";
+import { formatResetTime } from "@/app/(platform)/experts/helpers";
 import { nameInSentence } from "@/components/molecules/TeamRow/helpers";
 import { CREDITS_PER_USD } from "@/lib/credits";
 import { getTeamExpertsHref } from "@/services/experts/team-expert-href";
@@ -52,33 +55,104 @@ function formatMoney(credits: number) {
   });
 }
 
+interface LimitShown {
+  name: string;
+  value: string;
+  /** Left out for one that isn't set, and while what is used isn't known. */
+  meter?: { used: number; limit: number; period: string };
+  /** Under the bar of one that is reached. */
+  note?: string;
+}
+
 /** The four limits of an expert as the Limits tab lists them. */
-export function describeLimits(budgets: NonNullable<TeamExpert["budgets"]>) {
-  const say = (limit: number | null, how: (money: string) => string) =>
-    limit === null ? null : how(formatMoney(limit));
+export function describeLimits(
+  budgets: NonNullable<TeamExpert["budgets"]>,
+  used: TeamExpertLimitsUsed | null,
+): LimitShown[] {
+  const { approval_threshold: threshold } = budgets;
   return [
-    {
+    describeLimit(budgets.weekly, used?.weekly, {
       name: "Weekly budget",
-      value: say(budgets.weekly, (money) => `${money} a week`) ?? "No limit",
-    },
-    {
+      within: "a week",
+      period: "this week",
+    }),
+    describeLimit(budgets.daily, used?.daily, {
       name: "Daily limit",
-      value: say(budgets.daily, (money) => `${money} a day`) ?? "No limit",
-    },
-    {
+      within: "a day",
+      period: "today",
+      startsAnewByItself: true,
+    }),
+    describeLimit(budgets.five_hour, used?.five_hour, {
       name: "5-hour limit",
-      value:
-        say(budgets.five_hour, (money) => `${money} in 5 hours`) ?? "No limit",
-    },
+      within: "in 5 hours",
+      period: "in this 5-hour window",
+      startsAnewByItself: true,
+    }),
     {
       name: "Approval needed",
       value:
-        say(
-          budgets.approval_threshold,
-          (money) => `Past ${money} in a ${budgets.approval_window ?? "week"}`,
-        ) ?? "Never",
+        threshold === null
+          ? "Never"
+          : `Past ${formatMoney(threshold)} in a ${budgets.approval_window ?? "week"}`,
     },
   ];
+}
+
+function describeLimit(
+  limit: number | null,
+  window: UsedOfALimit | undefined,
+  words: {
+    name: string;
+    within: string;
+    period: string;
+    /** Not the week's: reaching it pauses the expert until somebody resumes. */
+    startsAnewByItself?: boolean;
+  },
+): LimitShown {
+  const { name, within, period } = words;
+  if (limit === null) return { name, value: "No limit" };
+  if (!window || window.used === null) {
+    return { name, value: `${formatMoney(limit)} ${within}` };
+  }
+  const { used, from_zero_at } = window;
+  return {
+    name,
+    value: `${formatMoney(used)} of ${formatMoney(limit)}`,
+    meter: { used, limit, period },
+    note:
+      words.startsAnewByItself && used >= limit
+        ? describeFromZero(from_zero_at)
+        : undefined,
+  };
+}
+
+/** On the reader's clock, and never more than a day ahead. Nothing once that has
+ *  passed: the page then still shows what was counted before. */
+function describeFromZero(at: Date | string, now = new Date()) {
+  const time = formatResetTime(at, now.getTime());
+  if (!time) return undefined;
+  const isToday = new Date(at).toDateString() === now.toDateString();
+  return `Counts from zero again ${isToday ? "" : "tomorrow "}at ${time}.`;
+}
+
+/** The Overview's tile about the week's money. */
+export function describeSpentTile(
+  budgets: TeamExpert["budgets"],
+  used: TeamExpertLimitsUsed | null,
+) {
+  const spent = used?.weekly.used ?? null;
+  if (!budgets || spent === null)
+    return { value: null, detail: "Couldn't load" };
+  const { weekly } = budgets;
+  return {
+    value: formatMoney(spent),
+    detail:
+      weekly === null
+        ? "No weekly budget"
+        : spent >= weekly
+          ? "The whole weekly budget"
+          : `Of a weekly budget of ${formatMoney(weekly)}`,
+  };
 }
 
 export function describeSharedLimits(teamName: string, memberCount: number) {
