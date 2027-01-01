@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 let mockIsBillingEnabled = true;
 let mockIsBillingResolved = true;
 let mockSkillLearningEnabled = false;
+let mockLocalPcEnabled = false;
 vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
   const actual =
     await importOriginal<
@@ -16,7 +17,9 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
     useGetFlag: (flag: string) =>
       flag === "SHOW_ORG_SETTINGS"
         ? process.env.NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS === "true"
-        : flag === "dream-skill-learning-enabled" && mockSkillLearningEnabled,
+        : (flag === "dream-skill-learning-enabled" &&
+            mockSkillLearningEnabled) ||
+          (flag === "local-pc-executor" && mockLocalPcEnabled),
   };
 });
 vi.mock("@/hooks/useIsBillingEnabled", () => ({
@@ -85,7 +88,20 @@ describe("SettingsSidebar", () => {
     mockIsBillingEnabled = true;
     mockIsBillingResolved = true;
     mockSkillLearningEnabled = false;
+    mockLocalPcEnabled = false;
     useOrgTeamStore.setState({ orgs: [], activeOrgID: null });
+  });
+
+  it("shows Projects only with Local PC on", () => {
+    const { unmount } = render(<SettingsSidebar />);
+    expect(screen.queryByRole("link", { name: "Projects" })).toBeNull();
+    unmount();
+
+    mockLocalPcEnabled = true;
+    render(<SettingsSidebar />);
+    expect(
+      screen.getByRole("link", { name: "Projects" }).getAttribute("href"),
+    ).toBe("/settings/projects");
   });
 
   it("shows personal learning settings when Graphiti is disabled", () => {

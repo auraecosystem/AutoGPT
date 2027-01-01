@@ -8,6 +8,8 @@ import {
   useCopilotUIStore,
 } from "@/app/(platform)/copilot/store";
 import { useEffect, useState } from "react";
+import { projectsForMachine } from "../../../Projects/helpers";
+import { useLocalProjects } from "../../../Projects/useLocalProjects";
 
 function localTargetForMachine(machine: ExecutorMachine) {
   return {
@@ -25,13 +27,19 @@ function invalidateDirectorySelection(message: string) {
   const state = useCopilotUIStore.getState();
   const target = state.newChatExecutionTarget;
   if (target.kind !== "local") return;
-  if (target.browseID || target.directoryRef || target.displayPath) {
+  if (
+    target.browseID ||
+    target.directoryRef ||
+    target.displayPath ||
+    target.projectID
+  ) {
     state.setNewChatExecutionTarget({
       ...target,
       browseID: null,
       directoryRef: null,
       displayPath: null,
       extraFolders: undefined,
+      ...(target.projectID ? { projectID: null, projectName: null } : {}),
     });
   }
   state.setExecutionTargetError(message);
@@ -68,6 +76,15 @@ export function useExecutionTargetPicker() {
     [organizationId, setError],
   );
 
+  // Asked for only when the person opens the project menu, so a chat that
+  // never uses projects never asks for them.
+  const [isProjectMenuOpen, setProjectMenuOpen] = useState(false);
+  const savedProjects = useLocalProjects(isLocal && isProjectMenuOpen);
+  const projects = projectsForMachine(
+    savedProjects.projects,
+    target.kind === "local" ? target.machineID : null,
+  );
+
   useEffect(
     function reconcileSelectedMachine() {
       if (target.kind !== "local" || !hasChecked) return;
@@ -94,6 +111,7 @@ export function useExecutionTargetPicker() {
             directoryRef: null,
             displayPath: null,
             extraFolders: undefined,
+            ...(target.projectID ? { projectID: null, projectName: null } : {}),
           });
           setError(
             `${target.machineLabel ?? "The chosen computer"} is offline. Reconnect it, or choose another computer under Run on.`,
@@ -127,7 +145,7 @@ export function useExecutionTargetPicker() {
       target.kind === "local" &&
       target.machineID === machine.machine_id &&
       target.connectionID === machine.connection_id;
-    if (isSame && target.directoryRef) return;
+    if (isSame && (target.directoryRef || target.projectID)) return;
     if (!isSame) setTarget(localTargetForMachine(machine));
     setError(null);
     setOpen(true);
@@ -192,6 +210,27 @@ export function useExecutionTargetPicker() {
     setOpen(false);
   }
 
+  // A saved project stands in for the folders: choosing one drops any folder
+  // picked by hand, and picking a folder by hand drops the project.
+  function selectProject(project: { id: string; name: string }) {
+    if (target.kind !== "local" || !target.machineID) return;
+    setTarget({
+      ...target,
+      browseID: null,
+      directoryRef: null,
+      displayPath: null,
+      extraFolders: undefined,
+      projectID: project.id,
+      projectName: project.name,
+    });
+    setError(null);
+  }
+
+  function clearProject() {
+    if (target.kind !== "local") return;
+    setTarget({ ...target, projectID: null, projectName: null });
+  }
+
   function removeExtraFolder(directoryRef: string) {
     if (target.kind !== "local") return;
     setTarget({
@@ -224,5 +263,12 @@ export function useExecutionTargetPicker() {
     selectDirectory,
     addExtraFolder,
     removeExtraFolder,
+    selectProject,
+    clearProject,
+    projects,
+    setProjectMenuOpen,
+    isLoadingProjects: savedProjects.isLoading,
+    isProjectsError: savedProjects.isError,
+    retryProjects: savedProjects.retry,
   };
 }

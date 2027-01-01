@@ -10,8 +10,9 @@ import { useOrganizationPlaces } from "@/components/layout/Navbar/components/Org
 import { useOwnProfile } from "@/components/layout/Navbar/components/OrganizationSwitcher/useOwnProfile";
 import { useBillingStatus } from "@/hooks/useIsBillingEnabled";
 import { matchesRoute } from "@/lib/utils";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 
-import { BILLING, MEMBERS, SPEND, yourNavItems } from "./helpers";
+import { BILLING, MEMBERS, PROJECTS, SPEND, yourNavItems } from "./helpers";
 
 export interface OrgAnswers {
   members?: string;
@@ -27,10 +28,12 @@ export function useSettingsSidebar(answers: OrgAnswers = {}) {
   const { active, isInOrganization } = useOrganizationPlaces();
   const org = isInOrganization ? active : null;
   const { data: profile } = useOwnProfile();
+  const isLocalPcEnabled = useGetFlag(Flag.LOCAL_PC_EXECUTOR);
 
   function withActive(items: SectionNavLink[]) {
     return items
       .filter((item) => item.href !== BILLING.href || isBillingEnabled)
+      .filter((item) => item.href !== PROJECTS.href || isLocalPcEnabled)
       .map((item) => ({
         ...item,
         isActive: matchesRoute(pathname, item.href),
