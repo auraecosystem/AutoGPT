@@ -1,24 +1,24 @@
 import type { ExpertSoulUpdate } from "@/app/api/__generated__/models/expertSoulUpdate";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { isSameSoul, soulOf } from "./helpers";
-import type { KeptSoul } from "./useKeptSoul";
+import { hasClash, isWaiting, soulOf, withTyped } from "./helpers";
+import { useKeptSoul } from "./useKeptSoul";
 
 interface Args {
-  expert: ExpertSoulUpdate;
-  /** On a page that keeps what isn't saved while the panel is away. */
-  keptSoul?: KeptSoul;
-  /** Saves it, and has everything that shows it read it anew. */
+  expert: ExpertSoulUpdate & { id: string };
   send: (soul: ExpertSoulUpdate) => Promise<unknown>;
+  /** Has everything that shows the expert read it anew, after a save. */
+  readAgain: () => Promise<unknown>;
   onClose: () => void;
 }
 
 /** The fields of an expert's Soul, one's own or a team's. */
-export function useSoulForm({ expert, keptSoul, send, onClose }: Args) {
-  const [soul, setSoul] = useState(() => keptSoul?.kept ?? soulOf(expert));
-  const [wasKept] = useState(() => Boolean(keptSoul?.kept));
-  // What stands in the fields by the time a save is done.
-  const latest = useRef(soul);
+export function useSoulForm({ expert, send, readAgain, onClose }: Args) {
+  const { kept, read, type, drop, ...saving } = useKeptSoul(expert);
+  const saved = soulOf(expert);
+  const soul = withTyped(saved, kept);
+  const isTextWaiting = isWaiting(kept, saved);
+  const [wasWaiting] = useState(isTextWaiting);
   // Each opening is a panel of its own: one that was closed while it saved must
   // not close the next.
   const isCurrent = useRef(true);
@@ -29,44 +29,49 @@ export function useSoulForm({ expert, keptSoul, send, onClose }: Args) {
     };
   }, []);
 
-  function updateField(field: keyof ExpertSoulUpdate, value: string) {
-    latest.current = { ...latest.current, [field]: value };
-    setSoul(latest.current);
-    if (isSameSoul(latest.current, soulOf(expert))) keptSoul?.drop();
-    else keptSoul?.keep(latest.current);
-  }
-
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    saving.startSave(soul);
     try {
       await send(soul);
-      keptSoul?.dropSaved(soul);
-      toast({ title: "Soul saved", variant: "success" });
-      // It stays open for what was typed since.
-      if (isCurrent.current && isSameSoul(latest.current, soul)) onClose();
     } catch {
+      saving.failSave();
       toast({
         title: "Couldn't save Soul",
-        description: isCurrent.current
-          ? "Your edits are still here. Please try again."
-          : `Your changes weren't saved. Open ${expert.name}'s Soul to try again.`,
+        description: describeFailure(),
         variant: "destructive",
       });
+      return;
     }
+    // It is saved, also when it can't be read again.
+    await readAgain().catch(() => undefined);
+    saving.endSave(soul);
+    toast({ title: "Soul saved", variant: "success" });
+    // It stays open for what was typed since.
+    if (isCurrent.current && !read()) onClose();
+  }
+
+  function describeFailure() {
+    if (isCurrent.current)
+      return "Your edits are still here. Please try again.";
+    const again = read() ? ` Open ${expert.name}'s Soul to try again.` : "";
+    return `Your changes weren't saved.${again}`;
   }
 
   function cancel() {
-    keptSoul?.drop();
+    drop();
     onClose();
   }
 
   return {
     soul,
-    updateField,
+    updateField: type,
     save,
     cancel,
     /** It was opened with what had been typed before, which still isn't saved. */
-    isKept: wasKept && keptSoul?.kept != null,
+    isKept: wasWaiting && isTextWaiting,
+    /** Whose Soul somebody else has saved, in a field that was changed here. */
+    changedName: hasClash(kept, saved) ? expert.name : null,
     canSave: Boolean(soul.name.trim() && soul.identity.trim()),
   };
 }
