@@ -1,5 +1,6 @@
 import type { CoPilotUsagePublic } from "@/app/api/__generated__/models/coPilotUsagePublic";
 import { getGetV2GetSessionQueryKey } from "@/app/api/__generated__/endpoints/chat/chat";
+import { getGetV2GetOrganizationPlanQueryKey } from "@/app/api/__generated__/endpoints/orgs/orgs";
 import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
@@ -645,6 +646,121 @@ describe("a new chat of somebody who can ask for the organization's plan", () =>
     await waitFor(() => expect(asked).toEqual([ACME.id, ACME.id]));
     await waitFor(() => expect(queryNotice()).not.toBeNull());
   });
+});
+
+describe("an open chat whose organization's plan ends", () => {
+  it("keeps what was typed, and takes it again once the plan is back", async () => {
+    let state = "active";
+    serve({
+      team: () => usage(state === "ended" ? "NO_TIER" : "PRO", 10),
+      openChatRead: async () =>
+        HttpResponse.json({
+          ...sessionDetail({
+            messages: [
+              { role: "user", content: "Who should I call?", sequence: 0 },
+              { role: "assistant", content: "Call Northwind.", sequence: 1 },
+            ],
+          }),
+          id: TEAM_CHAT,
+          organization_id: ACME.id,
+        }),
+    });
+    server.use(
+      http.get(`*/api/orgs/${ACME.id}/plan`, () =>
+        HttpResponse.json({ org_id: ACME.id, state, can_renew: false }),
+      ),
+      http.get(`*/api/orgs/${ACME.id}/members`, () =>
+        HttpResponse.json([
+          {
+            id: "m-1",
+            user_id: "owner",
+            email: "owner@acme.test",
+            name: null,
+            is_owner: true,
+            is_you: false,
+          },
+        ]),
+      ),
+    );
+    workIn(ACME);
+    const client = openChat(TEAM_CHAT);
+    await waitForInputReady();
+    const input = () =>
+      screen.getByLabelText(/chat message input/i) as HTMLTextAreaElement;
+    await userEvent.type(input(), "And who after that?");
+
+    state = "ended";
+    await act(() => client.invalidateQueries());
+
+    expect(
+      await screen.findByText(
+        "Acme's plan ended. This chat is open to read, and everything is saved.",
+      ),
+    ).toBeDefined();
+    expect(
+      await screen.findByRole("button", { name: "Ask the owner to renew" }),
+    ).toBeDefined();
+    expect(input().disabled).toBe(true);
+    expect(input().value).toBe("And who after that?");
+    expect(screen.getByText("Call Northwind.")).toBeDefined();
+    expect(queryNotice()).toBeNull();
+
+    state = "active";
+    await act(() => client.invalidateQueries());
+
+    await waitFor(() => expect(input().disabled).toBe(false));
+    expect(input().value).toBe("And who after that?");
+    expect(screen.queryByText(/^Acme's plan ended/)).toBeNull();
+  });
+
+  it.each([
+    ["none", "platform", true],
+    ["canceled", "platform", true],
+    ["none", "codex", false],
+    ["canceled", "codex", false],
+    ["ended", "codex", true],
+  ] as const)(
+    "with a plan that is %s, a chat that runs on %s is off: %s",
+    async (state, llm_auth_provider, isOff) => {
+      serve({
+        team: { ...usage("NO_TIER", 100), state: "exhausted" },
+        openChatRead: async () =>
+          HttpResponse.json({
+            ...sessionDetail({
+              metadata: {
+                dry_run: false,
+                builder_graph_id: null,
+                llm_auth_provider,
+              },
+            }),
+            id: TEAM_CHAT,
+            organization_id: ACME.id,
+          }),
+      });
+      server.use(
+        http.get(`*/api/orgs/${ACME.id}/plan`, () =>
+          HttpResponse.json({ org_id: ACME.id, state, can_renew: true }),
+        ),
+      );
+      workIn(ACME);
+      const client = openChat(TEAM_CHAT);
+
+      await whenAnswered(client, getOrganizationUsageQueryKey(ACME.id));
+      await whenAnswered(client, getGetV2GetOrganizationPlanQueryKey(ACME.id));
+      await waitFor(() =>
+        expect(
+          screen.getByLabelText<HTMLTextAreaElement>(/chat message input/i)
+            .disabled,
+        ).toBe(isOff),
+      );
+      await waitFor(() =>
+        expect(screen.queryByText(/^Acme('s plan| has no plan)/) !== null).toBe(
+          isOff,
+        ),
+      );
+      expect(queryNotice()).toBeNull();
+    },
+  );
 });
 
 describe("Home's bar, in an organization without a plan", () => {

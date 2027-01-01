@@ -7,6 +7,8 @@ import { LocalPCComputerUseConsent } from "./components/LocalPCComputerUseConsen
 import { ProviderLimitDialog } from "./components/ProviderLimitDialog/ProviderLimitDialog";
 import { RateLimitGate } from "./components/RateLimitResetDialog/RateLimitGate";
 import { RecordWorkflow } from "./components/RecordWorkflow/RecordWorkflow";
+import { canTakeMessages } from "./components/ChatContainer/helpers";
+import { stopsEveryChat } from "./useChatPlan";
 import { useCopilotPage, useCopilotRuntimePage } from "./useCopilotPage";
 import { OrgPlanBanner } from "../components/OrgPlanBanner/OrgPlanBanner";
 import { ConversationOrganization } from "./components/ConversationOrganization/ConversationOrganization";
@@ -16,6 +18,7 @@ import { CopilotTenantScopeProvider } from "./CopilotTenantScopeContext";
 import { FlaskConicalIcon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
+import { useOrgWork } from "@/services/org-team/useOrgWork";
 import { useUsageExperience } from "@/services/usageExperience/useUsageExperience";
 import { RoutineRunMedia } from "@/providers/known-pictures/known-pictures";
 import { useRateLimitRefresh } from "./components/RateLimitResetDialog/useRateLimitRefresh";
@@ -161,6 +164,16 @@ function ChatHostView({
   // another one than the page's for an expert hired there.
   const isHomeAboutThisOrganization =
     isUsageOrganizationPending || chatOrganizationId === sessionOrganizationId;
+  // An open chat's message box says why it is off, where there is one.
+  const hasMessageBox =
+    !!sessionId &&
+    !isSessionNotFound &&
+    canTakeMessages({ isRoutineRun, expertIdentity });
+  const { stoppedPlan, isLoading: isPlanLoading } = useOrgWork(
+    hasMessageBox ? sessionOrganizationId : null,
+  );
+  const isToldInBox =
+    hasMessageBox && (isPlanLoading || stopsEveryChat(stoppedPlan));
 
   return (
     <ChatUsageOrganizationContext value={chatOrganizationId}>
@@ -173,7 +186,7 @@ function ChatHostView({
           controls, while there are none. */}
         <OrgPlanBanner
           organizationId={sessionOrganizationId}
-          isToldOnHome={!sessionId && isHomeAboutThisOrganization}
+          isToldOnPage={sessionId ? isToldInBox : isHomeAboutThisOrganization}
           className="mx-4 mt-3 peer-empty:mt-4 max-lg:peer-empty:mt-16"
         />
         <ConversationOrganization organizationId={sessionOrganizationId} />
